@@ -74,6 +74,10 @@ static int16_t monoBuffer[SAMPLES_PER_READ];      // 16-bit clean mono mix for E
 bool streamingActive = false;
 unsigned long lastMeterUpdate = 0;
 int32_t standbyPeak = 0;
+int32_t lastMic1Peak = 0;
+int32_t lastMic2Peak = 0;
+bool es7210Found = false;
+bool axp2101Found = false;
 
 // ==========================================
 // 2. HARDWARE POWER, I2S & ES7210 INIT
@@ -85,13 +89,24 @@ bool writeI2CReg(uint8_t devAddr, uint8_t reg, uint8_t val) {
   return (Wire.endTransmission() == 0);
 }
 
+bool pingI2C(uint8_t devAddr) {
+  Wire.beginTransmission(devAddr);
+  return (Wire.endTransmission() == 0);
+}
+
 void initHardwarePower() {
   Wire.begin(IIC_SDA, IIC_SCL, 400000);
   delay(50);
 
-  // 1. Enable AXP2101 analog power rails for audio codecs
+  axp2101Found = pingI2C(AXP2101_ADDR);
+
+  // 1. Enable AXP2101 analog power rails for audio codecs (3.3V on ALDO1-4)
   writeI2CReg(AXP2101_ADDR, 0x90, 0xFF); // ALDO1-4 Enable
   writeI2CReg(AXP2101_ADDR, 0x91, 0xFF); // BLDO1-2 & DLDO Enable
+  writeI2CReg(AXP2101_ADDR, 0x92, 0x1F); // ALDO1 = 3.3V
+  writeI2CReg(AXP2101_ADDR, 0x93, 0x1F); // ALDO2 = 3.3V
+  writeI2CReg(AXP2101_ADDR, 0x94, 0x1F); // ALDO3 = 3.3V
+  writeI2CReg(AXP2101_ADDR, 0x95, 0x1F); // ALDO4 = 3.3V
   delay(30);
 
   // 2. Initialize TCA9554 IO Expander
@@ -102,6 +117,8 @@ void initHardwarePower() {
   // 3. Keep onboard speaker amplifier muted while recording
   pinMode(PA_EN_PIN, OUTPUT);
   digitalWrite(PA_EN_PIN, LOW);
+
+  es7210Found = pingI2C(ES7210_ADDR);
 }
 
 // Initialize I2S peripheral FIRST so MCLK (GPIO 42) is active before ES7210 init
@@ -291,6 +308,11 @@ void loop() {
       streamingActive = false;
       renderUI(false);
       Serial.println("\n[ESP32_STREAM_STOP]");
+    } else if (c == 'V') { // VERSION & HARDWARE DIAGNOSTIC
+      Serial.printf("\n[FW_V2] AXP2101=%s ES7210=%s MIC1_PEAK=%ld MIC2_PEAK=%ld\n",
+                    axp2101Found ? "OK" : "MISSING",
+                    es7210Found ? "OK" : "MISSING",
+                    lastMic1Peak, lastMic2Peak);
     }
   }
 
@@ -299,10 +321,17 @@ void loop() {
 
   if (res == ESP_OK && bytesRead > 0) {
     int samples = bytesRead / 4; // 4 bytes per stereo frame (MIC1 + MIC2)
+    int32_t batchM1 = 0;
+    int32_t batchM2 = 0;
 
     for (int i = 0; i < samples; i++) {
       int16_t mic1 = audioBuffer[i * 2];
       int16_t mic2 = audioBuffer[i * 2 + 1];
+
+      int32_t a1 = abs(mic1);
+      int32_t a2 = abs(mic2);
+      if (a1 > batchM1) batchM1 = a1;
+      if (a2 > batchM2) batchM2 = a2;
 
       // Clean linear average of both MEMS mics (prevents switching distortion & captures both left/right tips)
       int32_t mixed = ((int32_t)mic1 + (int32_t)mic2) >> 1;
@@ -313,6 +342,8 @@ void loop() {
         if (a > standbyPeak) standbyPeak = a;
       }
     }
+    lastMic1Peak = batchM1;
+    lastMic2Peak = batchM2;
 
     if (streamingActive) {
       // Stream raw 16-bit mono PCM binary to PC

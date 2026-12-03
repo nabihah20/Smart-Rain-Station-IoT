@@ -269,7 +269,20 @@ def main():
         print("TIP: You can still listen to saved recordings offline with: python record_dataset.py --play")
         sys.exit(1)
 
-    print("[CONNECTED] ESP32 Ready!\n")
+    print("[CONNECTED] ESP32 Ready! Checking firmware & microphone status...")
+    ser.reset_input_buffer()
+    ser.write(b"V")
+    time.sleep(0.2)
+    diag_resp = ser.read(ser.in_waiting or 256).decode("utf-8", errors="ignore").strip()
+    if "[FW_V2]" in diag_resp:
+        for ln in diag_resp.splitlines():
+            if "[FW_V2]" in ln:
+                print(f"  [DIAG] {ln.strip()}")
+    else:
+        print("  [WARNING] ESP32 did NOT respond with [FW_V2]!")
+        print("  -> You are likely still running the OLD v1 firmware (which records all zeros).")
+        print("  -> Close & reopen edge-impulse-dataset-collector.ino in Arduino IDE and re-upload!\n")
+    print()
 
     try:
         while True:
