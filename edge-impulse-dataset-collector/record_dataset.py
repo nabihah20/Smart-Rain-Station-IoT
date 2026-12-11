@@ -51,20 +51,23 @@ def list_existing_counts():
 def analyze_pcm(pcm_bytes):
     num_samples = len(pcm_bytes) // 2
     if num_samples == 0:
-        return 0, 0.0, "EMPTY"
+        return 0, 0.0, 0.0, "EMPTY"
     samples = struct.unpack(f"<{num_samples}h", pcm_bytes[:num_samples * 2])
     peak = max(abs(s) for s in samples)
     rms = math.sqrt(sum(s * s for s in samples) / num_samples)
+    nz_pct = (sum(1 for s in samples if s != 0) * 100.0) / num_samples
 
     if peak == 0:
         status = "ERROR: COMPLETELY SILENT (ALL ZEROS)! Re-flash ESP32 firmware!"
+    elif nz_pct < 85.0:
+        status = f"WARNING: CHOPPED/DROPPED AUDIO ({nz_pct:.1f}% dense)! Re-flash FW_V3!"
     elif peak < 150:
         status = "VERY QUIET (Ambient silence / faint sound)"
     elif peak >= 32500:
         status = "LOUD / CLIPPING (Peak hit max 32767)"
     else:
-        status = "GOOD AUDIO SIGNAL"
-    return peak, rms, status
+        status = f"GOOD AUDIO SIGNAL ({nz_pct:.1f}% dense)"
+    return peak, rms, nz_pct, status
 
 
 def analyze_wav_file(filepath):
@@ -129,8 +132,8 @@ def review_existing_samples():
     print(f"\nSaved files in [{c.upper()}]:")
     for i, f in enumerate(files, 1):
         fp = os.path.join(path, f)
-        peak, rms, status = analyze_wav_file(fp)
-        print(f"  [{i:2d}] {f} | Peak: {peak:5d} | RMS: {rms:6.1f} | {status}")
+        peak, rms, nz_pct, status = analyze_wav_file(fp)
+        print(f"  [{i:2d}] {f} | Peak: {peak:5d} | RMS: {rms:6.1f} | Dense: {nz_pct:5.1f}% | {status}")
 
     print("\nOptions: enter file number (e.g. 1) to PLAY, 'a' to play ALL, 'd <num>' to DELETE, or Enter to go back.")
     while True:
@@ -202,7 +205,7 @@ def record_clip(ser, class_name, auto_play=True):
     ser.reset_input_buffer()
 
     # Analyze audio quality immediately
-    peak, rms, status = analyze_pcm(captured)
+    peak, rms, nz_pct, status = analyze_pcm(captured)
 
     # Generate filename and save temporarily so winsound can play it
     timestamp = int(time.time() * 1000)
@@ -211,7 +214,7 @@ def record_clip(ser, class_name, auto_play=True):
     save_wav(filepath, captured)
 
     print(f"  [CAPTURED] {filename}")
-    print(f"  [QUALITY ] Peak: {peak:5d} / 32767 | RMS: {rms:6.1f} | {status}")
+    print(f"  [QUALITY ] Peak: {peak:5d} / 32767 | RMS: {rms:6.1f} | Dense: {nz_pct:5.1f}% | {status}")
 
     if auto_play and HAS_WINSOUND:
         play_wav(filepath)
@@ -274,13 +277,15 @@ def main():
     ser.write(b"V")
     time.sleep(0.2)
     diag_resp = ser.read(ser.in_waiting or 256).decode("utf-8", errors="ignore").strip()
-    if "[FW_V2]" in diag_resp:
+    if "[FW_V3]" in diag_resp:
         for ln in diag_resp.splitlines():
-            if "[FW_V2]" in ln:
+            if "[FW_V3]" in ln:
                 print(f"  [DIAG] {ln.strip()}")
+    elif "[FW_V2]" in diag_resp:
+        print("  [WARNING] ESP32 is running older [FW_V2] (had I2S 11%-density frame dropout bug).")
+        print("  -> Please re-flash FW_V3 (edge-impulse-dataset-collector.ino) before recording!")
     else:
-        print("  [WARNING] ESP32 did NOT respond with [FW_V2]!")
-        print("  -> You are likely still running the OLD v1 firmware (which records all zeros).")
+        print("  [WARNING] ESP32 did NOT respond with [FW_V3]!")
         print("  -> Close & reopen edge-impulse-dataset-collector.ino in Arduino IDE and re-upload!\n")
     print()
 
