@@ -1,7 +1,7 @@
 /*
  * Project: ESP32-S3 AMOLED - Edge Impulse Audio Data Collector (v3 - Native ESP_I2S + Verified ES7210)
  * Board: Waveshare ESP32-S3 Touch AMOLED 1.75
- * Purpose: Stream clean, dense 16 kHz 16-bit mono PCM audio over USB Serial
+ * Purpose: Stream clean 16 kHz 16-bit mono PCM audio over USB Serial
  *          to PC Python script for automatic .WAV dataset generation.
  *
  * Verified Hardware Configuration (Waveshare ESP32-S3-Touch-AMOLED-1.75):
@@ -94,14 +94,6 @@ bool writeI2CReg(uint8_t devAddr, uint8_t reg, uint8_t val) {
   return (Wire.endTransmission() == 0);
 }
 
-uint8_t readI2CReg(uint8_t devAddr, uint8_t reg) {
-  Wire.beginTransmission(devAddr);
-  Wire.write(reg);
-  if (Wire.endTransmission() != 0) return 0xFF;
-  Wire.requestFrom((uint8_t)devAddr, (uint8_t)1);
-  return Wire.available() ? Wire.read() : 0xFF;
-}
-
 bool pingI2C(uint8_t devAddr) {
   Wire.beginTransmission(devAddr);
   return (Wire.endTransmission() == 0);
@@ -138,68 +130,57 @@ void initHardwarePower() {
 void initI2SMic() {
   i2s.setPins(BCLKPIN, WSPIN, DOPIN, DIPIN, MCLKPIN);
   i2sReady = i2s.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO, I2S_STD_SLOT_BOTH);
-  delay(50); // Allow MCLK & BCLK to stabilize before ES7210 config
+  delay(50);
 }
 
 // Exact Espressif esp_codec_dev / Waveshare ES7210 register sequence for 16kHz 16-bit I2S Normal
 void initES7210() {
-  // 1. Software Reset & Wake
   writeI2CReg(ES7210_ADDR, 0x00, 0xFF);
   delay(15);
   writeI2CReg(ES7210_ADDR, 0x00, 0x41);
   delay(10);
 
-  // 2. Clock Off while configuring & State Cycles
   writeI2CReg(ES7210_ADDR, 0x01, 0x3F);
   writeI2CReg(ES7210_ADDR, 0x09, 0x30);
   writeI2CReg(ES7210_ADDR, 0x0A, 0x30);
 
-  // 3. High Pass Filters (removes DC offset & low rumble)
   writeI2CReg(ES7210_ADDR, 0x23, 0x2A);
   writeI2CReg(ES7210_ADDR, 0x22, 0x0A);
   writeI2CReg(ES7210_ADDR, 0x20, 0x0A);
   writeI2CReg(ES7210_ADDR, 0x21, 0x2A);
 
-  // 4. Slave Mode (ESP32 supplies MCLK=4.096MHz, BCLK, WS)
   writeI2CReg(ES7210_ADDR, 0x08, 0x00);
 
-  // 5. Analog Power & Microphone Bias (2.87V Bias for MEMS)
   writeI2CReg(ES7210_ADDR, 0x40, 0x43);
   writeI2CReg(ES7210_ADDR, 0x41, 0x70);
   writeI2CReg(ES7210_ADDR, 0x42, 0x70);
 
-  // 6. Clocks for 16 kHz w/ 4.096 MHz MCLK (from Espressif coeff_div table)
-  writeI2CReg(ES7210_ADDR, 0x07, 0x20); // OSR = 32
-  writeI2CReg(ES7210_ADDR, 0x02, 0xC1); // DLL + Doubler + ADC_DIV=1
-  writeI2CReg(ES7210_ADDR, 0x04, 0x01); // LRCK_DIVH = 0x01
-  writeI2CReg(ES7210_ADDR, 0x05, 0x00); // LRCK_DIVL = 0x00 (256*fs)
+  writeI2CReg(ES7210_ADDR, 0x07, 0x20);
+  writeI2CReg(ES7210_ADDR, 0x02, 0xC1);
+  writeI2CReg(ES7210_ADDR, 0x04, 0x01);
+  writeI2CReg(ES7210_ADDR, 0x05, 0x00);
 
-  // 7. SDP Interface: 16-bit Standard Philips I2S (0x60), Non-TDM SDOUT1 (0x00)
   writeI2CReg(ES7210_ADDR, 0x11, 0x60);
   writeI2CReg(ES7210_ADDR, 0x12, 0x00);
 
-  // 8. Select & Power ON MIC1 + MIC2 (matches es7210_start & es7210_mic_select: 0x00 = power ON!)
-  writeI2CReg(ES7210_ADDR, 0x47, 0x00); // MIC1 PGA Power ON
-  writeI2CReg(ES7210_ADDR, 0x48, 0x00); // MIC2 PGA Power ON
-  writeI2CReg(ES7210_ADDR, 0x49, 0xFF); // MIC3 Power OFF
-  writeI2CReg(ES7210_ADDR, 0x4A, 0xFF); // MIC4 Power OFF
-  writeI2CReg(ES7210_ADDR, 0x4B, 0x00); // MIC1/2 ADC Power ON
-  writeI2CReg(ES7210_ADDR, 0x4C, 0xFF); // MIC3/4 ADC Power OFF
+  writeI2CReg(ES7210_ADDR, 0x47, 0x00);
+  writeI2CReg(ES7210_ADDR, 0x48, 0x00);
+  writeI2CReg(ES7210_ADDR, 0x49, 0xFF);
+  writeI2CReg(ES7210_ADDR, 0x4A, 0xFF);
+  writeI2CReg(ES7210_ADDR, 0x4B, 0x00);
+  writeI2CReg(ES7210_ADDR, 0x4C, 0xFF);
 
-  // 9. Enable MIC1 & MIC2 Gain (+30 dB = 0x1A or +37.5 dB = 0x1E; use +33dB = 0x1B to prevent loud knock clipping)
-  writeI2CReg(ES7210_ADDR, 0x43, 0x1B); // MIC1 Gain +33dB, PGA Enable
-  writeI2CReg(ES7210_ADDR, 0x44, 0x1B); // MIC2 Gain +33dB, PGA Enable
+  writeI2CReg(ES7210_ADDR, 0x43, 0x1B);
+  writeI2CReg(ES7210_ADDR, 0x44, 0x1B);
   writeI2CReg(ES7210_ADDR, 0x45, 0x00);
   writeI2CReg(ES7210_ADDR, 0x46, 0x00);
 
-  // 10. Un-mute ADC 1 & 2, mute unused ADC 3 & 4
   writeI2CReg(ES7210_ADDR, 0x15, 0x00);
   writeI2CReg(ES7210_ADDR, 0x14, 0x03);
 
-  // 11. Final Power Enable & State Latch
-  writeI2CReg(ES7210_ADDR, 0x06, 0x00); // Clear power down
-  writeI2CReg(ES7210_ADDR, 0x01, 0x34); // Enable MIC1/2 & I2S clocks (matches es7210_mic_select)
-  writeI2CReg(ES7210_ADDR, 0x40, 0x43); // Confirm analog active
+  writeI2CReg(ES7210_ADDR, 0x06, 0x00);
+  writeI2CReg(ES7210_ADDR, 0x01, 0x34);
+  writeI2CReg(ES7210_ADDR, 0x40, 0x43);
   writeI2CReg(ES7210_ADDR, 0x00, 0x71);
   delay(10);
   writeI2CReg(ES7210_ADDR, 0x00, 0x41);
@@ -293,15 +274,15 @@ void setup() {
 void loop() {
   while (Serial.available()) {
     char c = Serial.read();
-    if (c == 'S') { // START STREAM (fast badge redraw only, zero DMA gaps!)
+    if (c == 'S') {
       streamingActive = true;
       drawStatusBadge(true);
       Serial.println("\n[ESP32_STREAM_START]");
-    } else if (c == 'X') { // STOP STREAM
+    } else if (c == 'X') {
       streamingActive = false;
       drawStatusBadge(false);
       Serial.println("\n[ESP32_STREAM_STOP]");
-    } else if (c == 'V') { // VERSION & HARDWARE DIAGNOSTIC
+    } else if (c == 'V') {
       float m1Pct = (lastMic1NonZero * 100.0f) / SAMPLES_PER_READ;
       float m2Pct = (lastMic2NonZero * 100.0f) / SAMPLES_PER_READ;
       Serial.printf("\n[FW_V3] AXP2101=%s ES7210=%s I2S=%s MIC1_PEAK=%ld(%.0f%%nz) MIC2_PEAK=%ld(%.0f%%nz)\n",
@@ -316,7 +297,7 @@ void loop() {
   size_t bytesRead = i2s.readBytes((char *)audioBuffer, sizeof(audioBuffer));
 
   if (bytesRead > 0) {
-    int samples = bytesRead / 4; // 4 bytes per stereo frame (MIC1 + MIC2)
+    int samples = bytesRead / 4;
     int32_t batchM1 = 0;
     int32_t batchM2 = 0;
     int nz1 = 0;
