@@ -131,6 +131,7 @@ int localMaxRingIdx = 0;
 unsigned long lastEventMs = 0;
 const unsigned long EVENT_DEBOUNCE_MS = 450;
 const float TIP_CONF_THRESHOLD = 0.60f;
+const int32_t TIP_MIN_PEAK = 4500;   // Real tips >= 5430; blocks weak table knocks (~3220)
 const float MM_PER_TIP = 0.20f;
 
 // Counters & Display State
@@ -368,14 +369,24 @@ void runTinyMLClassification(int32_t eventPeak) {
                 result.timing.dsp, result.timing.classification);
 
   if (strcmp(bestLabel, "tip") == 0 && pTip >= TIP_CONF_THRESHOLD) {
-    tipCount++;
-    strncpy(lastTipTimeStr, ts.c_str(), sizeof(lastTipTimeStr));
-    Serial.printf("TIP #%lu CONFIRMED! (%.2f mm)\n", tipCount, tipCount * MM_PER_TIP);
+    if (eventPeak < TIP_MIN_PEAK) {
+      knockRejectedCount++;
+      Serial.printf("LOW-PEAK TIP REJECTED (Peak %ld < %ld)\n", eventPeak, TIP_MIN_PEAK);
 
-    snprintf(lastEventStr, sizeof(lastEventStr), "TIP #%lu (%.0f%%)", tipCount, pTip * 100.0f);
-    drawStatusBanner(lastEventStr, COLOR_EMERALD);
-    bannerExpireMs = millis() + 1200;
-    drawCounters(true);
+      snprintf(lastEventStr, sizeof(lastEventStr), "LOW PEAK (%ld)", eventPeak);
+      drawStatusBanner(lastEventStr, COLOR_AMBER);
+      bannerExpireMs = millis() + 1000;
+      drawCounters(true);
+    } else {
+      tipCount++;
+      strncpy(lastTipTimeStr, ts.c_str(), sizeof(lastTipTimeStr));
+      Serial.printf("TIP #%lu CONFIRMED! (%.2f mm)\n", tipCount, tipCount * MM_PER_TIP);
+
+      snprintf(lastEventStr, sizeof(lastEventStr), "TIP #%lu (%.0f%%)", tipCount, pTip * 100.0f);
+      drawStatusBanner(lastEventStr, COLOR_EMERALD);
+      bannerExpireMs = millis() + 1200;
+      drawCounters(true);
+    }
   }
   else if (strcmp(bestLabel, "knock") == 0) {
     knockRejectedCount++;
